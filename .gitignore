@@ -1,0 +1,6 @@
+.vs/
+sample*
+.env
+.venv
+venv
+*.pyc
