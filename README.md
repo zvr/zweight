@@ -101,8 +101,26 @@ how much data each window contains. This differs from the original elapsed-time
 Add `--robust` for Theil-Sen slopes alongside linear regression, plus an overall
 robust slope. It takes the median of all pairwise slopes between measured daily
 means, making it less sensitive to isolated spikes. Fewer than two measured days
-produce an unavailable trend. Exact pairwise computation uses quadratic time and
-memory, so leave it off for very large histories. No trend is a reliable forecast.
+produce an unavailable trend. Up to 20,000 pairs are computed exactly; larger
+histories use 20,000 uniform pair draws with replacement and a fixed seed (0).
+Every robust result is labelled exact or sampled approximation, including its
+pair count. Sampling bounds pair-computation memory and work, but adds estimation
+error and is not identical to exact Theil-Sen. No trend is a reliable forecast.
+
+The support table gives each recent trend's actual recorded span and measured-day
+count. Fewer than 5 measured days or a span under 14 days triggers a limited-support
+warning; these are screening rules, not guarantees of statistical adequacy. OLS
+slope standard errors require at least 3 measured days and assume a linear model
+with independent, equal-variance errors. Weight readings can be autocorrelated,
+so these model-based errors may understate uncertainty. They are neither confidence
+intervals nor forecast bounds. A perfect fitted line can have zero model error
+without implying certainty about future weight.
+
+Yearly and same-month-across-years tables compare daily-weighted averages with
+measured-day counts, observed months, and full calendar-period coverage, including
+leap years. Changes compare only the immediately preceding year, not the last
+available year. Partial, sparse, and filtered periods may cover different dates;
+these summaries do not establish a seasonal effect.
 
 ## Chart controls, goals, and HTML
 
@@ -118,15 +136,24 @@ python zweight.py sample-data --chart recent.svg --chart-days 90 --windows 14 60
   date in each month, with mean and measured-day count tooltips.
 - `--chart-days N`: show only the latest N calendar days in SVG; also choose the
   HTML recent-view length (default 90). The text report and HTML history chart
-  still cover the entire selected input. Zoomed averages use only visible readings;
-  monthly overlays can therefore describe partial months.
+  still cover the entire selected input. Rolling averages are calculated from the
+  entire selected history before cropping, so the same date has the same smoothed
+  value in both views. `--since` still excludes earlier readings from calculations.
+  Monthly overlays use visible readings and can therefore describe partial months.
 - `--target KG`: show distance above, below, or at the target using the summary's
   latest weight (`--daily` uses the latest daily average), and draw a target line.
   Targets must be finite and positive. No completion date is predicted.
 - `--html FILE`: produce an offline, self-contained browser report with history
   and recent charts, statistics, monthly comparisons, and diagnostics. It needs
-  no scripts, network access, or external assets. Keep output outside input
-  directories; neither SVG nor HTML can overwrite an input or each other.
+  no scripts, network access, or external assets. It includes semantic tables,
+  internal section navigation, responsive scrolling, and print styles with repeated
+  table headers. Keep output outside input directories; neither SVG nor HTML can
+  overwrite an input or each other.
+
+Repeated paths, symbolic links, and hard links to the same input are read once.
+Unreadable inputs and output-write failures are explicit errors, with no success
+report printed. Values whose calculations exceed floating-point range also produce
+an explicit numeric-range error instead of infinite or invalid chart output.
 
 ## Tests and automated checks
 

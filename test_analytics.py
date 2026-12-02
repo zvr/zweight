@@ -131,7 +131,8 @@ class AnalyticsTests(unittest.TestCase):
             self.assertIn("&lt;script&gt;unsafe&lt;/script&gt; &amp; text", html)
             self.assertNotIn("<script>", html)
             self.assertNotIn("src=", html)
-            self.assertNotIn("href=", html)
+            self.assertNotIn('href="http', html)
+            self.assertIn('href="#history"', html)
             self.assertIn("Latest 30 days", html)
             svgs = []
             remaining = html
