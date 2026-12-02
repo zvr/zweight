@@ -80,8 +80,64 @@ numbers of days; counts are included to make this visible.
 All input and output weights are in kg; there is no unit option or conversion.
 These are descriptive statistics, not medical advice or predictions.
 
-## Tests
+## Diagnostics and recent trends
+
+The report includes measured-day coverage over the inclusive first-to-last recorded
+date span, the median interval between readings, and the longest interval. Monthly
+measured-day counts are in the comparison table. Intervals include repeated readings
+at the same timestamp (zero days); coverage is not a measure of health or adherence.
+
+Data-quality warnings flag exact duplicate copies, repeated timestamps, gaps greater
+than 30 days between measured dates, and changes of at least 2 kg between consecutive
+daily averages no more than 7 days apart. These fixed screening rules are not medical
+thresholds. Nothing is removed or corrected automatically. Diagnostics use only the
+selected data, so filtering can change what is detected.
+
+A recent-trend table compares daily-weighted linear slopes for the latest 30, 90,
+and 365 calendar days, including the endpoint and preceding N-1 dates. Counts show
+how much data each window contains. This differs from the original elapsed-time
+30-day summary, whose exact boundary remains inclusive for compatibility.
+
+Add `--robust` for Theil-Sen slopes alongside linear regression, plus an overall
+robust slope. It takes the median of all pairwise slopes between measured daily
+means, making it less sensitive to isolated spikes. Fewer than two measured days
+produce an unavailable trend. Exact pairwise computation uses quadratic time and
+memory, so leave it off for very large histories. No trend is a reliable forecast.
+
+## Chart controls, goals, and HTML
+
+```console
+python zweight.py sample-data --windows 7 30 90 --monthly-overlay --target 105 --robust --html report.html
+python zweight.py sample-data --chart recent.svg --chart-days 90 --windows 14 60
+```
+
+- `--windows`: distinct positive rolling-window lengths, default `7 30`. Changes
+  rolling averages in the report and charts, not the fixed recent-trend windows.
+  Place inputs before this variable-length option, or separate them using `--`.
+- `--monthly-overlay`: add monthly daily-weighted mean points at the first measured
+  date in each month, with mean and measured-day count tooltips.
+- `--chart-days N`: show only the latest N calendar days in SVG; also choose the
+  HTML recent-view length (default 90). The text report and HTML history chart
+  still cover the entire selected input. Zoomed averages use only visible readings;
+  monthly overlays can therefore describe partial months.
+- `--target KG`: show distance above, below, or at the target using the summary's
+  latest weight (`--daily` uses the latest daily average), and draw a target line.
+  Targets must be finite and positive. No completion date is predicted.
+- `--html FILE`: produce an offline, self-contained browser report with history
+  and recent charts, statistics, monthly comparisons, and diagnostics. It needs
+  no scripts, network access, or external assets. Keep output outside input
+  directories; neither SVG nor HTML can overwrite an input or each other.
+
+## Tests and automated checks
 
 ```console
 python -m unittest -v
+python -m ruff check .
+python -m ruff format --check .
 ```
+
+Ruff is a development-only tool; the script has no runtime dependencies. Linting
+checks Python errors, undefined/unused names, and import order, following the
+existing unittest and CLI conventions. GitHub Actions runs tests on Windows and
+Linux with Python 3.12 and 3.15, plus lint and formatting checks. The workflow
+installs a pinned Ruff version for reproducible checks.

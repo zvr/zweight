@@ -9,9 +9,10 @@ import argparse
 import math
 import stat
 import statistics
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -146,8 +147,8 @@ def rolling_averages(measurements: list[Measurement], days: int) -> list[Measure
     result = []
     start = 0
     for index, item in enumerate(daily):
-        cutoff = item.timestamp.date() - timedelta(days=days - 1)
-        while daily[start].timestamp.date() < cutoff:
+        cutoff = item.timestamp.date().toordinal() - days + 1
+        while daily[start].timestamp.date().toordinal() < cutoff:
             start += 1
         result.append(Measurement(item.timestamp, statistics.mean(entry.weight for entry in daily[start : index + 1])))
     return result
@@ -172,18 +173,119 @@ def monthly_comparison(measurements: list[Measurement]) -> list[str]:
     return lines
 
 
-def write_chart(measurements: list[Measurement], path: Path) -> None:
-    """Write a standalone SVG containing readings and calendar rolling means."""
+def robust_weekly_trend(measurements: list[Measurement]) -> float | None:
+    """Theil-Sen median of all pairwise slopes between observed daily means."""
+    daily = daily_averages(measurements)
+    slopes = [
+        (last.weight - first.weight) * 7 / (last.timestamp.date() - first.timestamp.date()).days
+        for index, first in enumerate(daily)
+        for last in daily[index + 1 :]
+    ]
+    return statistics.median(slopes) if slopes else None
+
+
+def quality_report(measurements: list[Measurement]) -> list[str]:
+    if not measurements:
+        raise ValueError("No measurements found")
+    raw = sorted(measurements, key=lambda item: item.timestamp)
+    daily = daily_averages(raw)
+    span = (daily[-1].timestamp.date() - daily[0].timestamp.date()).days + 1
+    intervals = [(last.timestamp - first.timestamp).total_seconds() / 86400 for first, last in zip(raw, raw[1:])]
+    lines = [
+        "Measurement consistency:",
+        f"Measured days: {len(daily)} / {span} ({len(daily) / span * 100:.1f}% of recorded date span)",
+    ]
+    if intervals:
+        lines.extend([
+            f"Median reading interval: {statistics.median(intervals):.2f} days",
+            f"Longest reading interval: {max(intervals):.2f} days",
+        ])
+    else:
+        lines.append("Reading intervals: unavailable (need two readings)")
+    lines.append("Data-quality warnings (readings retained):")
+    duplicates = sum(count - 1 for count in Counter(raw).values())
+    repeated_times = sum(count - 1 for count in Counter(item.timestamp for item in raw).values())
+    warnings = []
+    if duplicates:
+        warnings.append(f"Exact duplicate readings: {duplicates} extra copies")
+    if repeated_times:
+        warnings.append(f"Repeated timestamps: {repeated_times} extra readings (including exact duplicates)")
+    for first, last in zip(daily, daily[1:]):
+        days = (last.timestamp.date() - first.timestamp.date()).days
+        change = last.weight - first.weight
+        period = f"{first.timestamp.date()} to {last.timestamp.date()}"
+        if days > 30:
+            warnings.append(f"Long gap: {period} ({days} days between measured dates)")
+        if days <= 7 and abs(change) >= 2:
+            warnings.append(f"Large daily-average change: {period} ({change:+.2f} kg over {days} days)")
+    lines.extend(warnings or ["None detected with the configured rules."])
+    return lines
+
+
+def trend_comparison(measurements: list[Measurement], *, robust: bool = False) -> list[str]:
+    if not measurements:
+        raise ValueError("No measurements found")
+    raw = sorted(measurements, key=lambda item: item.timestamp)
+    lines = [
+        "Recent trend comparison (daily averages, windows ending at latest reading):",
+        "Window | Measured days | Linear (kg/week)" + (" | Theil-Sen (kg/week)" if robust else ""),
+    ]
+
+    def slope_text(value: float | None) -> str:
+        return "unavailable" if value is None else f"{value:+.3f}"
+
+    for days in (30, 90, 365):
+        cutoff = raw[-1].timestamp.date().toordinal() - days + 1
+        selected = [item for item in raw if item.timestamp.date().toordinal() >= cutoff]
+        daily = daily_averages(selected)
+        row = f"{days} days | {len(daily)} | {slope_text(weekly_trend(daily))}"
+        if robust:
+            row += f" | {slope_text(robust_weekly_trend(selected))}"
+        lines.append(row)
+    if robust:
+        lines.append(f"Overall Theil-Sen trend (daily averages): {slope_text(robust_weekly_trend(raw))} kg/week")
+    return lines
+
+
+def validate_options(windows: tuple[int, ...], target: float | None) -> None:
+    if not windows or any(window <= 0 for window in windows):
+        raise ValueError("Rolling windows must be positive integers")
+    if len(set(windows)) != len(windows):
+        raise ValueError("Rolling windows must be distinct")
+    if target is not None and (not math.isfinite(target) or target <= 0):
+        raise ValueError("Target weight must be finite and positive")
+
+
+def format_chart(
+    measurements: list[Measurement],
+    *,
+    windows: tuple[int, ...] = (7, 30),
+    monthly: bool = False,
+    target: float | None = None,
+    chart_days: int | None = None,
+) -> str:
+    """Render a standalone SVG without external assets."""
+    validate_options(windows, target)
+    if chart_days is not None:
+        if chart_days <= 0:
+            raise ValueError("Chart days must be positive")
+        if measurements:
+            latest = max(item.timestamp.date().toordinal() for item in measurements)
+            measurements = [item for item in measurements if item.timestamp.date().toordinal() > latest - chart_days]
     if not measurements:
         raise ValueError("No measurements found")
     measurements = sorted(measurements, key=lambda item: item.timestamp)
     first = measurements[0].timestamp.replace(hour=0, minute=0, second=0, microsecond=0)
     last = measurements[-1].timestamp
     span = (last - first).total_seconds()
-    low, high = min(item.weight for item in measurements), max(item.weight for item in measurements)
+    weights = [item.weight for item in measurements]
+    if target is not None:
+        weights.append(target)
+    low, high = min(weights), max(weights)
     padding = max((high - low) * 0.1, 0.5)
     low, high = low - padding, high + padding
     left, top, width, height = 80, 70, 840, 380
+    svg_height = 550 + 25 * len(windows)
 
     def x(timestamp: datetime) -> float:
         return left + width * ((timestamp - first).total_seconds() / span if span else 0.5)
@@ -192,12 +294,12 @@ def write_chart(measurements: list[Measurement], path: Path) -> None:
         return top + height * (high - weight) / (high - low)
 
     parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="560" viewBox="0 0 1000 560" '
-        'role="img" aria-labelledby="title description">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="{svg_height}" '
+        f'viewBox="0 0 1000 {svg_height}" role="img" aria-labelledby="title description">',
         '<title id="title">Weight measurements and rolling averages</title>',
         '<desc id="description">Weight in kilograms versus date. Points are individual readings; '
-        "lines show 7-day and 30-day averages of daily means.</desc>",
-        '<rect width="1000" height="560" fill="white"/>',
+        "lines show calendar rolling averages of daily means.</desc>",
+        f'<rect width="1000" height="{svg_height}" fill="white"/>',
         '<g font-family="sans-serif" font-size="14" fill="#222">',
         '<text x="80" y="30" font-size="20">Weight measurements and rolling averages</text>',
         '<text x="12" y="60">kg</text>',
@@ -217,7 +319,9 @@ def write_chart(measurements: list[Measurement], path: Path) -> None:
             f'<circle cx="{x(item.timestamp):.2f}" cy="{y(item.weight):.2f}" r="3" fill="#666" opacity="0.6">'
             f"<title>{escape(item.timestamp.isoformat())}: {item.weight:.2f} kg</title></circle>"
         )
-    for days, color in [(7, "#0072b2"), (30, "#d55e00")]:
+    colors = ("#0072b2", "#d55e00", "#009e73", "#cc79a7", "#332288")
+    for index, days in enumerate(windows):
+        color = colors[index % len(colors)]
         series = rolling_averages(measurements, days)
         points = " ".join(f"{x(item.timestamp):.2f},{y(item.weight):.2f}" for item in series)
         parts.append(
@@ -225,25 +329,93 @@ def write_chart(measurements: list[Measurement], path: Path) -> None:
         )
         for item in series:
             parts.append(f'<circle cx="{x(item.timestamp):.2f}" cy="{y(item.weight):.2f}" r="2" fill="{color}"/>')
+        parts.append(f'<text x="80" y="{550 + index * 25}" fill="{color}">{days}-day daily mean</text>')
+    if monthly:
+        grouped: dict[tuple[int, int], list[Measurement]] = {}
+        for item in daily_averages(measurements):
+            grouped.setdefault((item.timestamp.year, item.timestamp.month), []).append(item)
+        for items in grouped.values():
+            mean = statistics.mean(item.weight for item in items)
+            parts.append(
+                f'<circle data-month="{items[0].timestamp:%Y-%m}" cx="{x(items[0].timestamp):.2f}" '
+                f'cy="{y(mean):.2f}" r="5" fill="#009e73"><title>Monthly daily-weighted mean: '
+                f"{mean:.2f} kg ({len(items)} measured days)</title></circle>"
+            )
+    if target is not None:
+        parts.append(
+            f'<line data-target="{target}" x1="{left}" x2="{left + width}" '
+            f'y1="{y(target):.2f}" y2="{y(target):.2f}" stroke="#332288" stroke-dasharray="8 4"/>'
+        )
     parts.extend([
         '<text x="80" y="520" fill="#666">Points: readings</text>',
-        '<text x="300" y="520" fill="#0072b2">7-day daily mean</text>',
-        '<text x="550" y="520" fill="#d55e00">30-day daily mean</text>',
+        '<text x="300" y="520" fill="#009e73">' + ("Large points: monthly means" if monthly else "") + "</text>",
+        '<text x="640" y="520" fill="#332288">'
+        + (f"Target: {target:.2f} kg" if target is not None else "")
+        + "</text>",
         "</g></svg>",
     ])
-    path.write_text("\n".join(parts), encoding="utf-8")
+    return "\n".join(parts)
 
 
-def format_report(measurements: list[Measurement], *, daily: bool = False) -> str:
+def write_chart(
+    measurements: list[Measurement],
+    path: Path,
+    *,
+    windows: tuple[int, ...] = (7, 30),
+    monthly: bool = False,
+    target: float | None = None,
+    chart_days: int | None = None,
+) -> None:
+    path.write_text(
+        format_chart(measurements, windows=windows, monthly=monthly, target=target, chart_days=chart_days),
+        encoding="utf-8",
+    )
+
+
+def write_html(
+    measurements: list[Measurement],
+    report: str,
+    path: Path,
+    *,
+    windows: tuple[int, ...] = (7, 30),
+    monthly: bool = False,
+    target: float | None = None,
+    recent_days: int = 90,
+) -> None:
+    full = format_chart(measurements, windows=windows, monthly=monthly, target=target)
+    recent = format_chart(measurements, windows=windows, monthly=monthly, target=target, chart_days=recent_days)
+    recent = recent.replace('id="title"', 'id="recent-title"').replace('id="description"', 'id="recent-description"')
+    recent = recent.replace('aria-labelledby="title description"', 'aria-labelledby="recent-title recent-description"')
+    path.write_text(
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>Weight report</title><style>body{font-family:system-ui;max-width:1100px;margin:2rem auto;padding:1rem}"
+        "svg{width:100%;height:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body>"
+        "<h1>Weight report</h1><p>Descriptive statistics, not medical advice or predictions.</p>"
+        f"<h2>Selected history</h2>{full}<h2>Latest {recent_days} days</h2>{recent}"
+        f"<h2>Statistics, comparisons and diagnostics</h2><pre>{escape(report)}</pre></body></html>",
+        encoding="utf-8",
+    )
+
+
+def format_report(
+    measurements: list[Measurement],
+    *,
+    daily: bool = False,
+    windows: tuple[int, ...] = (7, 30),
+    robust: bool = False,
+    target: float | None = None,
+) -> str:
     if not measurements:
         raise ValueError("No measurements found")
+    validate_options(windows, target)
     raw = sorted(measurements, key=lambda item: item.timestamp)
     measurements = daily_averages(raw) if daily else raw
     first, last = measurements[0], measurements[-1]
     weights = [item.weight for item in measurements]
     change = last.weight - first.weight
     elapsed_days = (last.timestamp - first.timestamp).total_seconds() / 86400
-    recent = [item for item in measurements if item.timestamp >= last.timestamp - timedelta(days=30)]
+    recent = [item for item in measurements if (last.timestamp - item.timestamp).total_seconds() <= 30 * 86400]
 
     def trend_text(items: list[Measurement]) -> str:
         slope = weekly_trend(items)
@@ -268,10 +440,17 @@ def format_report(measurements: list[Measurement], *, daily: bool = False) -> st
         f"Last 30 days: {len(recent)} measurements, mean {statistics.mean(item.weight for item in recent):.2f} kg",
         f"Last 30 days linear trend: {trend_text(recent)}",
     ]
-    for days in (7, 30):
+    for days in windows:
         average = rolling_averages(raw, days)[-1]
         lines.append(f"Latest {days}-day rolling average (daily-weighted): {average.weight:.2f} kg")
-    lines.extend(["", *monthly_comparison(raw)])
+    if target is not None:
+        difference = last.weight - target
+        position = "above" if difference > 0 else "below" if difference < 0 else "at"
+        lines.extend([
+            f"Target weight: {target:.2f} kg",
+            f"Distance from target: {abs(difference):.2f} kg ({position} target; summary basis)",
+        ])
+    lines.extend(["", *trend_comparison(raw, robust=robust), "", *monthly_comparison(raw), "", *quality_report(raw)])
     return "\n".join(lines)
 
 
@@ -285,6 +464,37 @@ def parse_date(value: str) -> date:
         raise argparse.ArgumentTypeError("expected a date in YYYY-MM-DD format") from error
 
 
+def positive_integer(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a positive integer") from error
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return parsed
+
+
+def positive_weight(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a finite positive weight in kg") from error
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("expected a finite positive weight in kg")
+    return parsed
+
+
+def validate_outputs(outputs: list[Path], inputs: list[Path]) -> None:
+    checked = list(inputs)
+    for output in outputs:
+        if any(
+            output.resolve() == path.resolve() or (output.exists() and path.exists() and output.samefile(path))
+            for path in checked
+        ):
+            raise ValueError(f"{output}: output must not overwrite an input file or another output")
+        checked.append(output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path, help="input files or directories containing weight data in kg")
@@ -292,23 +502,48 @@ def main() -> None:
     parser.add_argument("--until", type=parse_date, help="last included date (YYYY-MM-DD)")
     parser.add_argument("--daily", action="store_true", help="calculate summary statistics from daily averages")
     parser.add_argument("--chart", type=Path, help="write readings and rolling averages to an SVG file")
+    parser.add_argument("--html", type=Path, help="write a standalone HTML report with history and recent charts")
+    parser.add_argument("--windows", nargs="+", type=positive_integer, default=[7, 30], help="rolling windows in days")
+    parser.add_argument("--monthly-overlay", action="store_true", help="show monthly daily-weighted means on charts")
+    parser.add_argument(
+        "--chart-days", type=positive_integer, help="zoom SVG to latest N days; HTML recent view defaults to 90"
+    )
+    parser.add_argument("--target", type=positive_weight, help="optional target weight in kg (no completion forecast)")
+    parser.add_argument("--robust", action="store_true", help="also compute Theil-Sen trends on daily averages")
     args = parser.parse_args()
     try:
+        windows = tuple(args.windows)
+        validate_options(windows, args.target)
         files = input_files(args.inputs)
-        if args.chart is not None and any(
-            args.chart.resolve() == path.resolve() or (args.chart.exists() and args.chart.samefile(path))
-            for path in files
-        ):
-            raise ValueError("Chart output must not overwrite an input file")
+        validate_outputs([path for path in (args.chart, args.html) if path is not None], files)
         measurements = filter_measurements(read_input_files(files), args.since, args.until)
-        report = format_report(measurements, daily=args.daily)
+        report = format_report(measurements, daily=args.daily, windows=windows, robust=args.robust, target=args.target)
         if args.chart is not None:
-            write_chart(measurements, args.chart)
+            write_chart(
+                measurements,
+                args.chart,
+                windows=windows,
+                monthly=args.monthly_overlay,
+                target=args.target,
+                chart_days=args.chart_days,
+            )
+        if args.html is not None:
+            write_html(
+                measurements,
+                report,
+                args.html,
+                windows=windows,
+                monthly=args.monthly_overlay,
+                target=args.target,
+                recent_days=args.chart_days or 90,
+            )
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(report)
     if args.chart is not None:
         print(f"Chart written to {args.chart}")
+    if args.html is not None:
+        print(f"HTML report written to {args.html}")
 
 
 if __name__ == "__main__":
