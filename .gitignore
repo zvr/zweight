@@ -1,6 +1,7 @@
+*.pyc
+.env
+.ruff_cache/
+.venv
 .vs/
 sample*
-.env
-.venv
 venv
-*.pyc

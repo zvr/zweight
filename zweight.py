@@ -1,12 +1,17 @@
+#!/usr/bin/env python3
+
+# Copyright (C) 2025 Alexios Zavras
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Summarize timestamped weight measurements using only the standard library."""
 
 import argparse
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import math
-from pathlib import Path
 import statistics
-from typing import Iterable
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -41,7 +46,7 @@ def read_measurements(lines: Iterable[str]) -> list[Measurement]:
             raise ValueError(f"Line {line_number}: cannot mix timestamps with and without timezones")
         timezone_aware = aware
         if aware:
-            timestamp = timestamp.astimezone(timezone.utc)
+            timestamp = timestamp.astimezone(UTC)
         measurements.append(Measurement(timestamp, weight))
     if not measurements:
         raise ValueError("No measurements found")
@@ -53,15 +58,13 @@ def weekly_trend(measurements: list[Measurement]) -> float | None:
     if not measurements:
         return None
     origin = measurements[0].timestamp
-    weeks = [(item.timestamp - origin).total_seconds() / (7 * 86400)
-             for item in measurements]
+    weeks = [(item.timestamp - origin).total_seconds() / (7 * 86400) for item in measurements]
     mean_time = statistics.mean(weeks)
     mean_weight = statistics.mean(item.weight for item in measurements)
     variance = sum((week - mean_time) ** 2 for week in weeks)
     if variance == 0:
         return None
-    return sum((week - mean_time) * (item.weight - mean_weight)
-               for week, item in zip(weeks, measurements)) / variance
+    return sum((week - mean_time) * (item.weight - mean_weight) for week, item in zip(weeks, measurements)) / variance
 
 
 def format_report(measurements: list[Measurement], unit: str = "kg") -> str:
@@ -72,8 +75,7 @@ def format_report(measurements: list[Measurement], unit: str = "kg") -> str:
     weights = [item.weight for item in measurements]
     change = last.weight - first.weight
     elapsed_days = (last.timestamp - first.timestamp).total_seconds() / 86400
-    recent = [item for item in measurements
-              if item.timestamp >= last.timestamp - timedelta(days=30)]
+    recent = [item for item in measurements if item.timestamp >= last.timestamp - timedelta(days=30)]
 
     def trend_text(items: list[Measurement]) -> str:
         slope = weekly_trend(items)
