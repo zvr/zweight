@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from xml.etree import ElementTree
+from xml.etree import ElementTree as ET
 
 from zweight import (
     format_chart,
@@ -99,7 +99,7 @@ class AnalyticsTests(unittest.TestCase):
     def test_chart_controls_zoom_monthly_values_and_target_bounds(self):
         measurements = read_measurements(["2024-01-01 80", "2024-01-01T12:00:00 84", "2024-01-20 78", "2024-02-01 76"])
         ns = {"svg": "http://www.w3.org/2000/svg"}
-        root = ElementTree.fromstring(format_chart(measurements, windows=(3, 14, 60), monthly=True, target=60))
+        root = ET.fromstring(format_chart(measurements, windows=(3, 14, 60), monthly=True, target=60))
         self.assertEqual(
             [item.attrib["data-window"] for item in root.findall(".//svg:polyline", ns)], ["3", "14", "60"]
         )
@@ -110,7 +110,7 @@ class AnalyticsTests(unittest.TestCase):
         self.assertIsNotNone(target)
         self.assertGreater(float(target.attrib["y1"]), 70)
         self.assertLess(float(target.attrib["y1"]), 450)
-        zoom = ElementTree.fromstring(format_chart(measurements, chart_days=13, monthly=True))
+        zoom = ET.fromstring(format_chart(measurements, chart_days=13, monthly=True))
         self.assertEqual(len(zoom.findall('.//svg:circle[@r="3"]', ns)), 2)
         self.assertEqual(len(root.findall('.//svg:circle[@r="3"]', ns)), 4)
         with self.assertRaisesRegex(ValueError, "positive"):
@@ -138,7 +138,7 @@ class AnalyticsTests(unittest.TestCase):
             while "<svg " in remaining:
                 start = remaining.index("<svg ")
                 end = remaining.index("</svg>", start) + len("</svg>")
-                svgs.append(ElementTree.fromstring(remaining[start:end]))
+                svgs.append(ET.fromstring(remaining[start:end]))
                 remaining = remaining[end:]
             self.assertEqual(len(svgs), 2)
             ids = [item.attrib["id"] for svg in svgs for item in svg.iter() if "id" in item.attrib]

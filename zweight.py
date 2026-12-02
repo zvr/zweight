@@ -5,16 +5,28 @@
 
 """Summarize timestamped weight measurements using only the standard library."""
 
+from __future__ import annotations
+
 import argparse
 import math
 import stat
 import statistics
 from collections import Counter
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+
+INPUT_FIELD_COUNT = 2
+LONG_GAP_DAYS = 30
+RAPID_CHANGE_DAYS = 7
+LARGE_CHANGE_KG = 2
 
 
 @dataclass(frozen=True)
@@ -27,32 +39,38 @@ def read_measurements(lines: Iterable[str]) -> list[Measurement]:
     """Read whitespace-separated ISO timestamps and positive weights."""
     measurements = []
     timezone_aware = None
-    for line_number, line in enumerate(lines, start=1):
-        line = line.strip()
+    for line_number, raw_line in enumerate(lines, start=1):
+        line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) != 2:
-            raise ValueError(f"Line {line_number}: expected a timestamp and a weight")
+        if len(fields) != INPUT_FIELD_COUNT:
+            msg = f"Line {line_number}: expected a timestamp and a weight"
+            raise ValueError(msg)
         try:
             timestamp = datetime.fromisoformat(fields[0])
         except ValueError as error:
-            raise ValueError(f"Line {line_number}: invalid ISO timestamp {fields[0]!r}") from error
+            msg = f"Line {line_number}: invalid ISO timestamp {fields[0]!r}"
+            raise ValueError(msg) from error
         try:
             weight = float(fields[1])
         except ValueError as error:
-            raise ValueError(f"Line {line_number}: invalid weight {fields[1]!r}") from error
+            msg = f"Line {line_number}: invalid weight {fields[1]!r}"
+            raise ValueError(msg) from error
         if not math.isfinite(weight) or weight <= 0:
-            raise ValueError(f"Line {line_number}: weight must be finite and positive")
+            msg = f"Line {line_number}: weight must be finite and positive"
+            raise ValueError(msg)
         aware = timestamp.utcoffset() is not None
         if timezone_aware is not None and timezone_aware != aware:
-            raise ValueError(f"Line {line_number}: cannot mix timestamps with and without timezones")
+            msg = f"Line {line_number}: cannot mix timestamps with and without timezones"
+            raise ValueError(msg)
         timezone_aware = aware
         if aware:
             timestamp = timestamp.astimezone(UTC)
         measurements.append(Measurement(timestamp, weight))
     if not measurements:
-        raise ValueError("No measurements found")
+        msg = "No measurements found"
+        raise ValueError(msg)
     return sorted(measurements, key=lambda measurement: measurement.timestamp)
 
 
@@ -65,18 +83,21 @@ def input_files(paths: list[Path]) -> list[Path]:
         if stat.S_ISDIR(mode):
             candidates = sorted(child for child in path.iterdir() if stat.S_ISREG(child.stat().st_mode))
             if not candidates:
-                raise ValueError(f"{path}: directory contains no input files")
+                msg = f"{path}: directory contains no input files"
+                raise ValueError(msg)
         elif stat.S_ISREG(mode):
             candidates = [path]
         else:
-            raise ValueError(f"{path}: expected a regular file or directory")
+            msg = f"{path}: expected a regular file or directory"
+            raise ValueError(msg)
         for candidate in candidates:
             resolved = candidate.resolve()
             if resolved not in seen:
                 files.append(candidate)
                 seen.add(resolved)
     if not files:
-        raise ValueError("No input files supplied")
+        msg = "No input files supplied"
+        raise ValueError(msg)
     return files
 
 
@@ -88,14 +109,17 @@ def read_input_files(files: list[Path]) -> list[Measurement]:
             with path.open(encoding="utf-8") as source:
                 items = read_measurements(source)
         except ValueError as error:
-            raise ValueError(f"{path}: {error}") from error
+            msg = f"{path}: {error}"
+            raise ValueError(msg) from error
         aware = items[0].timestamp.utcoffset() is not None
         if timezone_aware is not None and timezone_aware != aware:
-            raise ValueError(f"{path}: cannot mix timestamps with and without timezones across input files")
+            msg = f"{path}: cannot mix timestamps with and without timezones across input files"
+            raise ValueError(msg)
         timezone_aware = aware
         measurements.extend(items)
     if not measurements:
-        raise ValueError("No measurements found")
+        msg = "No measurements found"
+        raise ValueError(msg)
     return sorted(measurements, key=lambda item: item.timestamp)
 
 
@@ -110,21 +134,26 @@ def weekly_trend(measurements: list[Measurement]) -> float | None:
     variance = sum((week - mean_time) ** 2 for week in weeks)
     if variance == 0:
         return None
-    return sum((week - mean_time) * (item.weight - mean_weight) for week, item in zip(weeks, measurements)) / variance
+    return (
+        sum((week - mean_time) * (item.weight - mean_weight) for week, item in zip(weeks, measurements, strict=True))
+        / variance
+    )
 
 
 def filter_measurements(
     measurements: list[Measurement], since: date | None = None, until: date | None = None
 ) -> list[Measurement]:
     if since is not None and until is not None and since > until:
-        raise ValueError("--since must be on or before --until")
+        msg = "--since must be on or before --until"
+        raise ValueError(msg)
     selected = [
         item
         for item in measurements
         if (since is None or item.timestamp.date() >= since) and (until is None or item.timestamp.date() <= until)
     ]
     if not selected:
-        raise ValueError("No measurements found in the selected date range")
+        msg = "No measurements found in the selected date range"
+        raise ValueError(msg)
     return sorted(selected, key=lambda item: item.timestamp)
 
 
@@ -142,7 +171,8 @@ def daily_averages(measurements: list[Measurement]) -> list[Measurement]:
 def rolling_averages(measurements: list[Measurement], days: int) -> list[Measurement]:
     """Average observed daily means in [day - (days - 1), day]."""
     if days <= 0:
-        raise ValueError("Rolling window must be positive")
+        msg = "Rolling window must be positive"
+        raise ValueError(msg)
     daily = daily_averages(measurements)
     result = []
     start = 0
@@ -186,11 +216,12 @@ def robust_weekly_trend(measurements: list[Measurement]) -> float | None:
 
 def quality_report(measurements: list[Measurement]) -> list[str]:
     if not measurements:
-        raise ValueError("No measurements found")
+        msg = "No measurements found"
+        raise ValueError(msg)
     raw = sorted(measurements, key=lambda item: item.timestamp)
     daily = daily_averages(raw)
     span = (daily[-1].timestamp.date() - daily[0].timestamp.date()).days + 1
-    intervals = [(last.timestamp - first.timestamp).total_seconds() / 86400 for first, last in zip(raw, raw[1:])]
+    intervals = [(last.timestamp - first.timestamp).total_seconds() / 86400 for first, last in pairwise(raw)]
     lines = [
         "Measurement consistency:",
         f"Measured days: {len(daily)} / {span} ({len(daily) / span * 100:.1f}% of recorded date span)",
@@ -210,13 +241,13 @@ def quality_report(measurements: list[Measurement]) -> list[str]:
         warnings.append(f"Exact duplicate readings: {duplicates} extra copies")
     if repeated_times:
         warnings.append(f"Repeated timestamps: {repeated_times} extra readings (including exact duplicates)")
-    for first, last in zip(daily, daily[1:]):
+    for first, last in pairwise(daily):
         days = (last.timestamp.date() - first.timestamp.date()).days
         change = last.weight - first.weight
         period = f"{first.timestamp.date()} to {last.timestamp.date()}"
-        if days > 30:
+        if days > LONG_GAP_DAYS:
             warnings.append(f"Long gap: {period} ({days} days between measured dates)")
-        if days <= 7 and abs(change) >= 2:
+        if days <= RAPID_CHANGE_DAYS and abs(change) >= LARGE_CHANGE_KG:
             warnings.append(f"Large daily-average change: {period} ({change:+.2f} kg over {days} days)")
     lines.extend(warnings or ["None detected with the configured rules."])
     return lines
@@ -224,7 +255,8 @@ def quality_report(measurements: list[Measurement]) -> list[str]:
 
 def trend_comparison(measurements: list[Measurement], *, robust: bool = False) -> list[str]:
     if not measurements:
-        raise ValueError("No measurements found")
+        msg = "No measurements found"
+        raise ValueError(msg)
     raw = sorted(measurements, key=lambda item: item.timestamp)
     lines = [
         "Recent trend comparison (daily averages, windows ending at latest reading):",
@@ -249,11 +281,45 @@ def trend_comparison(measurements: list[Measurement], *, robust: bool = False) -
 
 def validate_options(windows: tuple[int, ...], target: float | None) -> None:
     if not windows or any(window <= 0 for window in windows):
-        raise ValueError("Rolling windows must be positive integers")
+        msg = "Rolling windows must be positive integers"
+        raise ValueError(msg)
     if len(set(windows)) != len(windows):
-        raise ValueError("Rolling windows must be distinct")
+        msg = "Rolling windows must be distinct"
+        raise ValueError(msg)
     if target is not None and (not math.isfinite(target) or target <= 0):
-        raise ValueError("Target weight must be finite and positive")
+        msg = "Target weight must be finite and positive"
+        raise ValueError(msg)
+
+
+def chart_measurements(measurements: list[Measurement], days: int | None) -> list[Measurement]:
+    if days is not None:
+        if days <= 0:
+            msg = "Chart days must be positive"
+            raise ValueError(msg)
+        if measurements:
+            latest = max(item.timestamp.date().toordinal() for item in measurements)
+            measurements = [item for item in measurements if item.timestamp.date().toordinal() > latest - days]
+    if not measurements:
+        msg = "No measurements found"
+        raise ValueError(msg)
+    return sorted(measurements, key=lambda item: item.timestamp)
+
+
+def monthly_chart_points(
+    measurements: list[Measurement], x: Callable[[datetime], float], y: Callable[[float], float]
+) -> list[str]:
+    grouped: dict[tuple[int, int], list[Measurement]] = {}
+    for item in daily_averages(measurements):
+        grouped.setdefault((item.timestamp.year, item.timestamp.month), []).append(item)
+    parts = []
+    for items in grouped.values():
+        mean = statistics.mean(item.weight for item in items)
+        parts.append(
+            f'<circle data-month="{items[0].timestamp:%Y-%m}" cx="{x(items[0].timestamp):.2f}" '
+            f'cy="{y(mean):.2f}" r="5" fill="#009e73"><title>Monthly daily-weighted mean: '
+            f"{mean:.2f} kg ({len(items)} measured days)</title></circle>"
+        )
+    return parts
 
 
 def format_chart(
@@ -266,18 +332,9 @@ def format_chart(
 ) -> str:
     """Render a standalone SVG without external assets."""
     validate_options(windows, target)
-    if chart_days is not None:
-        if chart_days <= 0:
-            raise ValueError("Chart days must be positive")
-        if measurements:
-            latest = max(item.timestamp.date().toordinal() for item in measurements)
-            measurements = [item for item in measurements if item.timestamp.date().toordinal() > latest - chart_days]
-    if not measurements:
-        raise ValueError("No measurements found")
-    measurements = sorted(measurements, key=lambda item: item.timestamp)
+    measurements = chart_measurements(measurements, chart_days)
     first = measurements[0].timestamp.replace(hour=0, minute=0, second=0, microsecond=0)
-    last = measurements[-1].timestamp
-    span = (last - first).total_seconds()
+    span = (measurements[-1].timestamp - first).total_seconds()
     weights = [item.weight for item in measurements]
     if target is not None:
         weights.append(target)
@@ -294,11 +351,15 @@ def format_chart(
         return top + height * (high - weight) / (high - low)
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="{svg_height}" '
-        f'viewBox="0 0 1000 {svg_height}" role="img" aria-labelledby="title description">',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="{svg_height}" '
+            f'viewBox="0 0 1000 {svg_height}" role="img" aria-labelledby="title description">'
+        ),
         '<title id="title">Weight measurements and rolling averages</title>',
-        '<desc id="description">Weight in kilograms versus date. Points are individual readings; '
-        "lines show calendar rolling averages of daily means.</desc>",
+        (
+            '<desc id="description">Weight in kilograms versus date. Points are individual readings; '
+            "lines show calendar rolling averages of daily means.</desc>"
+        ),
         f'<rect width="1000" height="{svg_height}" fill="white"/>',
         '<g font-family="sans-serif" font-size="14" fill="#222">',
         '<text x="80" y="30" font-size="20">Weight measurements and rolling averages</text>',
@@ -312,13 +373,13 @@ def format_chart(
             f'<text x="70" y="{position + 5:.2f}" text-anchor="end">{weight:.1f}</text>',
         ])
     for index in range(5 if span else 1):
-        timestamp = first + (last - first) * index / 4 if span else first
+        timestamp = first + (measurements[-1].timestamp - first) * index / 4 if span else first
         parts.append(f'<text x="{x(timestamp):.2f}" y="480" text-anchor="middle">{timestamp.date().isoformat()}</text>')
-    for item in measurements:
-        parts.append(
-            f'<circle cx="{x(item.timestamp):.2f}" cy="{y(item.weight):.2f}" r="3" fill="#666" opacity="0.6">'
-            f"<title>{escape(item.timestamp.isoformat())}: {item.weight:.2f} kg</title></circle>"
-        )
+    parts.extend(
+        f'<circle cx="{x(item.timestamp):.2f}" cy="{y(item.weight):.2f}" r="3" fill="#666" opacity="0.6">'
+        f"<title>{escape(item.timestamp.isoformat())}: {item.weight:.2f} kg</title></circle>"
+        for item in measurements
+    )
     colors = ("#0072b2", "#d55e00", "#009e73", "#cc79a7", "#332288")
     for index, days in enumerate(windows):
         color = colors[index % len(colors)]
@@ -327,20 +388,12 @@ def format_chart(
         parts.append(
             f'<polyline data-window="{days}" points="{points}" fill="none" stroke="{color}" stroke-width="2"/>'
         )
-        for item in series:
-            parts.append(f'<circle cx="{x(item.timestamp):.2f}" cy="{y(item.weight):.2f}" r="2" fill="{color}"/>')
+        parts.extend(
+            f'<circle cx="{x(item.timestamp):.2f}" cy="{y(item.weight):.2f}" r="2" fill="{color}"/>' for item in series
+        )
         parts.append(f'<text x="80" y="{550 + index * 25}" fill="{color}">{days}-day daily mean</text>')
     if monthly:
-        grouped: dict[tuple[int, int], list[Measurement]] = {}
-        for item in daily_averages(measurements):
-            grouped.setdefault((item.timestamp.year, item.timestamp.month), []).append(item)
-        for items in grouped.values():
-            mean = statistics.mean(item.weight for item in items)
-            parts.append(
-                f'<circle data-month="{items[0].timestamp:%Y-%m}" cx="{x(items[0].timestamp):.2f}" '
-                f'cy="{y(mean):.2f}" r="5" fill="#009e73"><title>Monthly daily-weighted mean: '
-                f"{mean:.2f} kg ({len(items)} measured days)</title></circle>"
-            )
+        parts.extend(monthly_chart_points(measurements, x, y))
     if target is not None:
         parts.append(
             f'<line data-target="{target}" x1="{left}" x2="{left + width}" '
@@ -357,7 +410,8 @@ def format_chart(
     return "\n".join(parts)
 
 
-def write_chart(
+# Preserve the public keyword-based chart API rather than require an options wrapper.
+def write_chart(  # ruff: ignore[too-many-arguments]
     measurements: list[Measurement],
     path: Path,
     *,
@@ -372,7 +426,8 @@ def write_chart(
     )
 
 
-def write_html(
+# Keep chart options consistent with write_chart for existing callers.
+def write_html(  # ruff: ignore[too-many-arguments]
     measurements: list[Measurement],
     report: str,
     path: Path,
@@ -407,7 +462,8 @@ def format_report(
     target: float | None = None,
 ) -> str:
     if not measurements:
-        raise ValueError("No measurements found")
+        msg = "No measurements found"
+        raise ValueError(msg)
     validate_options(windows, target)
     raw = sorted(measurements, key=lambda item: item.timestamp)
     measurements = daily_averages(raw) if daily else raw
@@ -457,20 +513,24 @@ def format_report(
 def parse_date(value: str) -> date:
     try:
         parsed = date.fromisoformat(value)
-        if parsed.isoformat() != value:
-            raise ValueError("not YYYY-MM-DD")
-        return parsed
     except ValueError as error:
-        raise argparse.ArgumentTypeError("expected a date in YYYY-MM-DD format") from error
+        msg = "expected a date in YYYY-MM-DD format"
+        raise argparse.ArgumentTypeError(msg) from error
+    if parsed.isoformat() != value:
+        msg = "expected a date in YYYY-MM-DD format"
+        raise argparse.ArgumentTypeError(msg)
+    return parsed
 
 
 def positive_integer(value: str) -> int:
     try:
         parsed = int(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("expected a positive integer") from error
+        msg = "expected a positive integer"
+        raise argparse.ArgumentTypeError(msg) from error
     if parsed <= 0:
-        raise argparse.ArgumentTypeError("expected a positive integer")
+        msg = "expected a positive integer"
+        raise argparse.ArgumentTypeError(msg)
     return parsed
 
 
@@ -478,9 +538,11 @@ def positive_weight(value: str) -> float:
     try:
         parsed = float(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("expected a finite positive weight in kg") from error
+        msg = "expected a finite positive weight in kg"
+        raise argparse.ArgumentTypeError(msg) from error
     if not math.isfinite(parsed) or parsed <= 0:
-        raise argparse.ArgumentTypeError("expected a finite positive weight in kg")
+        msg = "expected a finite positive weight in kg"
+        raise argparse.ArgumentTypeError(msg)
     return parsed
 
 
@@ -491,8 +553,38 @@ def validate_outputs(outputs: list[Path], inputs: list[Path]) -> None:
             output.resolve() == path.resolve() or (output.exists() and path.exists() and output.samefile(path))
             for path in checked
         ):
-            raise ValueError(f"{output}: output must not overwrite an input file or another output")
+            msg = f"{output}: output must not overwrite an input file or another output"
+            raise ValueError(msg)
         checked.append(output)
+
+
+def run_analysis(args: argparse.Namespace) -> str:
+    windows = tuple(args.windows)
+    validate_options(windows, args.target)
+    files = input_files(args.inputs)
+    validate_outputs([path for path in (args.chart, args.html) if path is not None], files)
+    measurements = filter_measurements(read_input_files(files), args.since, args.until)
+    report = format_report(measurements, daily=args.daily, windows=windows, robust=args.robust, target=args.target)
+    if args.chart is not None:
+        write_chart(
+            measurements,
+            args.chart,
+            windows=windows,
+            monthly=args.monthly_overlay,
+            target=args.target,
+            chart_days=args.chart_days,
+        )
+    if args.html is not None:
+        write_html(
+            measurements,
+            report,
+            args.html,
+            windows=windows,
+            monthly=args.monthly_overlay,
+            target=args.target,
+            recent_days=args.chart_days or 90,
+        )
+    return report
 
 
 def main() -> None:
@@ -512,31 +604,7 @@ def main() -> None:
     parser.add_argument("--robust", action="store_true", help="also compute Theil-Sen trends on daily averages")
     args = parser.parse_args()
     try:
-        windows = tuple(args.windows)
-        validate_options(windows, args.target)
-        files = input_files(args.inputs)
-        validate_outputs([path for path in (args.chart, args.html) if path is not None], files)
-        measurements = filter_measurements(read_input_files(files), args.since, args.until)
-        report = format_report(measurements, daily=args.daily, windows=windows, robust=args.robust, target=args.target)
-        if args.chart is not None:
-            write_chart(
-                measurements,
-                args.chart,
-                windows=windows,
-                monthly=args.monthly_overlay,
-                target=args.target,
-                chart_days=args.chart_days,
-            )
-        if args.html is not None:
-            write_html(
-                measurements,
-                report,
-                args.html,
-                windows=windows,
-                monthly=args.monthly_overlay,
-                target=args.target,
-                recent_days=args.chart_days or 90,
-            )
+        report = run_analysis(args)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(report)

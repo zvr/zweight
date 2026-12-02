@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
-from xml.etree import ElementTree
+from xml.etree import ElementTree as ET
 
 from zweight import (
     daily_averages,
@@ -203,7 +203,7 @@ class WeightTests(unittest.TestCase):
                 with self.subTest(lines=lines):
                     measurements = read_measurements(lines)
                     write_chart(measurements, path)
-                    root = ElementTree.parse(path).getroot()
+                    root = ET.parse(path).getroot()
                     self.assertIsNotNone(root.find("svg:title", ns))
                     readings = root.findall('.//svg:circle[@r="3"]', ns)
                     self.assertEqual(len(readings), len(measurements))
@@ -241,9 +241,7 @@ class WeightTests(unittest.TestCase):
             self.assertIn("Mean: 76.00 kg", result.stdout)
             self.assertIn("2024-01 | 3 | 2 | 76.00 | unavailable", result.stdout)
             self.assertIn("Chart written to", result.stdout)
-            self.assertEqual(
-                len(ElementTree.parse(chart).getroot().findall('.//{http://www.w3.org/2000/svg}circle[@r="3"]')), 3
-            )
+            self.assertEqual(len(ET.parse(chart).getroot().findall('.//{http://www.w3.org/2000/svg}circle[@r="3"]')), 3)
             original = source.read_text(encoding="utf-8")
             for options, error in [
                 (("--since", "2024-02-30"), "YYYY-MM-DD"),
@@ -297,9 +295,7 @@ class WeightTests(unittest.TestCase):
             self.assertEqual(selected.returncode, 0, selected.stderr)
             self.assertIn("Measurements: 2", selected.stdout)
             self.assertIn("Mean: 80.00 kg", selected.stdout)
-            self.assertEqual(
-                len(ElementTree.parse(chart).getroot().findall('.//{http://www.w3.org/2000/svg}circle[@r="3"]')), 3
-            )
+            self.assertEqual(len(ET.parse(chart).getroot().findall('.//{http://www.w3.org/2000/svg}circle[@r="3"]')), 3)
             original = first.read_text(encoding="utf-8")
             overwrite = run(inputs, "--chart", first)
             self.assertNotEqual(overwrite.returncode, 0)

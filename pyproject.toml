@@ -19,9 +19,9 @@ line-length = 120
 # output-format = "full"
 output-format = "grouped"
 preview = true
-required-version = ">=0.15"
+required-version = ">=0.17.6"
 show-fixes = true
-target-version = "py315"
+target-version = "py312"
 
 [tool.ruff.analyze]
 direction = "dependencies"
@@ -30,7 +30,7 @@ preview = true
 [tool.ruff.format]
 docstring-code-format = true
 indent-style = "space"
-line-ending = "native"
+line-ending = "auto"
 nested-string-quote-style = "alternating"
 preview = true
 quote-style = "double"
@@ -42,12 +42,21 @@ future-annotations = true
 ignore = [ "AIR", "ANN", "missing-trailing-comma", "D", "DJ", "DOC", "FAST", "NPY", "PD", ]
 logger-objects = []
 preview = true
-select =  ["ALL"]
+select = ["ALL"]
 unfixable = []
 
 [tool.ruff.lint.per-file-ignores]
-"vote.py" = ["print"]
-
+# Keep unittest assertions; subprocesses run our CLI and XML parsers read generated test output only.
+"test_*.py" = [
+    "pytest-unittest-assertion",
+    "pytest-unittest-raises-assertion",
+    "suspicious-subprocess-import",
+    "subprocess-without-shell-equals-true",
+    "suspicious-xml-element-tree-usage",
+    "suspicious-xml-etree-import",
+]
+# Printing reports is the purpose of the command-line entry point.
+"zweight.py" = ["print"]
 
 [tool.ruff.lint.isort]
 case-sensitive = true

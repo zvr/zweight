@@ -137,7 +137,11 @@ python -m ruff format --check .
 ```
 
 Ruff is a development-only tool; the script has no runtime dependencies. Linting
-checks Python errors, undefined/unused names, and import order, following the
-existing unittest and CLI conventions. GitHub Actions runs tests on Windows and
-Linux with Python 3.12 and 3.15, plus lint and formatting checks. The workflow
-installs a pinned Ruff version for reproducible checks.
+selects `ALL` with the original exclusions for framework-specific, annotation,
+docstring, and trailing-comma rules. Narrow, documented exceptions retain unittest
+assertions, subprocesses that run our CLI, XML parsing of generated test output,
+CLI printing, and the existing keyword-based chart writer APIs. Other strict
+checks remain enabled, including complexity and exception handling.
+GitHub Actions runs tests on Windows and Linux with Python 3.12 and 3.15, plus
+lint and formatting checks. The workflow installs a pinned Ruff version for
+reproducible checks.
